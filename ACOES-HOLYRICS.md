@@ -78,7 +78,9 @@ a playlist está sendo montada. Só no final o evento novo passa a ser o selecio
    ignoram `event_id` e editariam a playlist selecionada.
 2. `CreateEvent` (`name`): **sempre** cria um evento novo. O id novo é devolvido em `holyricsEventId`.
 3. `AddToPlaylist` (`items`, `event_id`): adiciona todos os itens à playlist do evento novo,
-   em ordem inversa à do manifest (correção empírica, ver o comentário no código).
+   em ordem inversa à do manifest (correção empírica, ver o comentário no código). Itens de
+   vídeo e áudio vão sempre com `settings.repeat` (o "Repetir em loop" do plano, `false` se não
+   marcado).
 4. `SetCurrentSchedule` (`event_id`): deixa o evento novo selecionado na interface.
 5. `GetCurrentSchedule` (`{}`): relê a playlist do culto selecionado (o evento novo, conferido
    pelo `metadata.event.id`) para guardar no snapshot o id que o Holyrics deu a cada item — é esse

@@ -70,10 +70,12 @@ function mapManifestItemToAddItem(item: IManifestItem): Record<string, unknown> 
       return {
         type: item.type,
         name: item.arquivo,
-        // Sempre explícito pra vídeo — sem isso, um vídeo sem "settings" (nunca mexido no
+        // Sempre explícito pra vídeo e áudio — sem isso, um item sem "settings" (nunca mexido no
         // toggle "Repetir em loop") não manda nada pro Holyrics, que cai no próprio default
         // de player em vez de respeitar "não é loop".
-        ...(item.type === 'video' ? { settings: { repeat: !!item.settings?.repeat } } : {}),
+        ...(item.type === 'video' || item.type === 'audio'
+          ? { settings: { repeat: !!item.settings?.repeat } }
+          : {}),
       };
 
     case 'script':

@@ -15,6 +15,7 @@ import {
 import { statusConexao } from './holyrics/healthcheck';
 import { criarMusicasPendentes, editarMusica } from './holyrics/pendingSongs';
 import { executarItem } from './holyrics/executeItem';
+import { cancelarVideos, haVideosProcessando, statusVideos } from './holyrics/videosPendentes';
 import { criarBandeja, mostrar } from './tray';
 import {
   ICatalogUrls,
@@ -66,6 +67,8 @@ const encerrar = () => {
 };
 app.on('before-quit', () => {
   encerrando = true;
+  // Mata o FFmpeg junto — senão a conversão continua órfã.
+  void cancelarVideos();
 });
 // O update automático fecha as janelas antes do before-quit, então marca aqui também.
 autoUpdater.on('before-quit-for-update', () => {
@@ -84,7 +87,7 @@ async function avisarAtualizacao(releaseName?: string) {
   avisoAtualizacaoAberto = true;
 
   // Reiniciar no meio da preparação interromperia a montagem da playlist no Holyrics.
-  const preparando = statusPreparacao()?.status === 'running';
+  const preparando = statusPreparacao()?.status === 'running' || haVideosProcessando();
   const opcoes: MessageBoxOptions = {
     type: 'info',
     title: 'Atualização disponível',
@@ -92,7 +95,7 @@ async function avisarAtualizacao(releaseName?: string) {
       ? `A versão ${versao} do ChurchAdmin foi baixada.`
       : 'Uma nova versão do ChurchAdmin foi baixada.',
     detail: preparando
-      ? 'Tem uma preparação de culto em andamento. Espere ela terminar para reiniciar, ou deixe para depois: a atualização é aplicada na próxima vez que o app abrir.'
+      ? 'Tem uma preparação de culto ou vídeos sendo processados. Espere ela terminar para reiniciar, ou deixe para depois: a atualização é aplicada na próxima vez que o app abrir.'
       : 'Reinicie o app para usar a versão nova. Se deixar para depois, a atualização é aplicada na próxima vez que o app abrir.',
     buttons: ['Reiniciar agora', 'Depois'],
     defaultId: preparando ? 1 : 0,
@@ -206,6 +209,8 @@ ipcMain.handle('holyrics:preparar', async (_event, params: IPrepararEventoParams
 ipcMain.handle('holyrics:preparar:status', () => statusPreparacao());
 ipcMain.handle('holyrics:preparar:aguardar', () => aguardarPreparacao());
 ipcMain.handle('holyrics:preparar:descartar', (_event, planUuid: string) => descartarPreparacao(planUuid));
+
+ipcMain.handle('holyrics:videos:status', () => statusVideos());
 
 ipcMain.handle('holyrics:criar-pendentes', async (_event, pendentes: IPendingSong[]) => {
   return criarMusicasPendentes(pendentes);

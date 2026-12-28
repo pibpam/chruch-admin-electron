@@ -12,6 +12,7 @@ import {
   IPrepararEventoResult,
   IPrepararProgresso,
   IPreparacaoStatus,
+  IProcessamentoVideos,
 } from './types';
 
 /**
@@ -42,6 +43,15 @@ contextBridge.exposeInMainWorld('holyricsBridge', {
   aguardarPreparacao: (): Promise<IPrepararEventoResult> => ipcRenderer.invoke('holyrics:preparar:aguardar'),
 
   descartarPreparacao: (planUuid: string): Promise<void> => ipcRenderer.invoke('holyrics:preparar:descartar', planUuid),
+
+  /** Vídeos baixando/convertendo depois da preparação — devolve a função pra parar de escutar. */
+  onVideosProgresso: (callback: (processamento: IProcessamentoVideos) => void): (() => void) => {
+    const listener = (_event: IpcRendererEvent, processamento: IProcessamentoVideos) => callback(processamento);
+    ipcRenderer.on('holyrics:videos:progresso', listener);
+    return () => ipcRenderer.removeListener('holyrics:videos:progresso', listener);
+  },
+
+  statusVideos: (): Promise<IProcessamentoVideos[]> => ipcRenderer.invoke('holyrics:videos:status'),
 
   criarMusicasPendentes: (pendentes: IPendingSong[]): Promise<ICriarMusicaPendenteResult[]> =>
     ipcRenderer.invoke('holyrics:criar-pendentes', pendentes),

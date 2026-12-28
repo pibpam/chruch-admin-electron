@@ -42,6 +42,19 @@ jobs:
 
       - run: yarn install --frozen-lockfile
 
+      # Build GPL (libx264) do gyan.dev, com versão e checksum fixos.
+      - name: Baixar o FFmpeg
+        shell: bash
+        run: |
+          VERSAO=9.1
+          curl -fsSL -o ffmpeg.zip "https://github.com/GyanD/codexffmpeg/releases/download/$VERSAO/ffmpeg-$VERSAO-essentials_build.zip"
+          echo "b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd *ffmpeg.zip" | sha256sum -c -
+          unzip -q ffmpeg.zip
+          mkdir -p vendor/ffmpeg
+          BUILD="ffmpeg-$VERSAO-essentials_build"
+          cp "$BUILD/bin/ffmpeg.exe" "$BUILD/bin/ffprobe.exe" vendor/ffmpeg/
+          cp "$BUILD/LICENSE" "$BUILD/README.txt" vendor/ffmpeg/
+
       - run: yarn make-win
 
       - name: Listar artefatos

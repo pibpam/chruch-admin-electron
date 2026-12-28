@@ -1,9 +1,12 @@
-import fs from 'node:fs/promises';
 import { HolyricsClient } from '../holyricsClient';
 import { state } from '../state';
-import { fileExists, getMediaFilePath } from '../mediaPaths';
+import { itemAlerta } from './alerta';
+import { baixarAsset } from './assets';
+import { ffmpegDisponivel } from './converterVideo';
+import { binariosFfmpeg } from './ffmpeg';
+import { IPlaylistEntry, lerPlaylistDoEvento } from './schedule';
+import { cancelarVideos, iniciarVideos, IVideoNaFila, nomeSeparador, videoPronto } from './videosPendentes';
 import {
-  IManifestAsset,
   IManifestItem,
   IPreparedManifestItem,
   IPrepararEventoItemResult,
@@ -11,41 +14,6 @@ import {
   IPrepararEventoResult,
   IPrepararProgresso,
 } from '../types';
-
-/**
- * Baixa o asset referenciado pro disco local (pasta que o Holyrics também usa,
- * ver mediaPaths.ts), rebaixando só se o etag mudou desde a última vez — o
- * etag conhecido fica num arquivo .etag ao lado do arquivo baixado.
- */
-async function baixarAsset(item: IManifestItem, asset?: IManifestAsset): Promise<'baixado' | 'em-cache'> {
-  if (!asset?.metadata) {
-    throw new Error(`O arquivo "${item.arquivo}" não foi encontrado. Reanexe-o na tela do plano.`);
-  }
-
-  const filePath = await getMediaFilePath(item.type, item.arquivo as string);
-  const etagFile = `${filePath}.etag`;
-  const etagConhecido = await fs.readFile(etagFile, 'utf8').catch((): null => null);
-
-  if (etagConhecido === asset.metadata.etag && (await fileExists(filePath))) {
-    return 'em-cache';
-  }
-
-  const response = await fetch(asset.metadata.url).catch((err) => {
-    console.error(`Falha de rede ao baixar "${item.arquivo}":`, err);
-    throw new Error(`Sem conexão com a internet para baixar o arquivo "${item.arquivo}".`);
-  });
-  if (!response.ok) {
-    console.error(`Falha ao baixar "${item.arquivo}" (HTTP ${response.status})`);
-    throw new Error(`Não foi possível baixar o arquivo "${item.arquivo}".`);
-  }
-  const buffer = Buffer.from(await response.arrayBuffer());
-  await fs.writeFile(filePath, buffer).catch((err) => {
-    console.error(`Falha ao gravar "${filePath}":`, err);
-    throw new Error(`Não foi possível salvar "${item.arquivo}" na pasta de mídia do Holyrics (${filePath}). Verifique o espaço em disco e as permissões da pasta.`);
-  });
-  await fs.writeFile(etagFile, asset.metadata.etag);
-  return 'baixado';
-}
 
 /**
  * Traduz um item do nosso manifest (LiturgyManifestItem) pro formato AddItem*
@@ -120,58 +88,6 @@ const TYPE_LABEL: Record<string, string> = {
   plain_text: 'texto simples',
 };
 
-function itemAlerta(mensagem: string): Record<string, unknown> {
-  return {
-    type: 'plain_text',
-    name: '⚠ ITEM FALTANDO',
-    text: mensagem,
-    ...(state.alertTemaId ? { theme: state.alertTemaId } : {}),
-  };
-}
-
-interface IPlaylistEntry {
-  id: string;
-  type?: string;
-  name?: string;
-}
-
-interface ISchedule {
-  media_playlist: IPlaylistEntry[];
-  metadata?: { event?: { id?: string | number } | null };
-}
-
-/** O Holyrics pode devolver o id do evento como número em um lugar e texto em outro. */
-const mesmoEvento = (schedule: ISchedule | null | undefined, eventId: string) =>
-  schedule?.metadata?.event?.id !== undefined && String(schedule.metadata.event.id) === String(eventId);
-
-/**
- * Lê a playlist de mídia de um evento específico sem mexer no culto selecionado na interface
- * do Holyrics — GetMediaPlaylist não aceita event_id e só lê o que está selecionado, e
- * SetCurrentSchedule não pode ser chamado na preparação (trocaria o culto em andamento).
- * GetSchedules é por mês, então procura no mês do evento e, se não achar (evento criado sem
- * datetime cai na data de criação), no mês atual.
- */
-async function getEventMediaPlaylist(
-  client: HolyricsClient,
-  eventId: string,
-  eventDateTime: string,
-): Promise<IPlaylistEntry[]> {
-  const [ano, mes] = eventDateTime.split('-').map(Number);
-  const agora = new Date();
-  const meses = [
-    { year: ano, month: mes },
-    { year: agora.getFullYear(), month: agora.getMonth() + 1 },
-  ].filter((m, i, arr) => m.year && m.month && arr.findIndex((o) => o.year === m.year && o.month === m.month) === i);
-
-  for (const { year, month } of meses) {
-    const schedules = await client.request<ISchedule[]>('GetSchedules', { month, year });
-    const schedule = schedules.find((s) => mesmoEvento(s, eventId));
-    if (schedule) return schedule.media_playlist ?? [];
-  }
-
-  throw new Error('Não foi possível encontrar o evento no Holyrics para atualizar a playlist.');
-}
-
 /**
  * Antes da 2.26.0 o Holyrics ignora event_id em AddToPlaylist e edita
  * a playlist selecionada na interface — ou seja, apagaria o culto que está no ar.
@@ -208,11 +124,7 @@ async function vincularItens(
 
   let playlist: IPlaylistEntry[] = [];
   try {
-    const resposta = await client.request<ISchedule | ISchedule[]>('GetCurrentSchedule', {});
-    const atual = Array.isArray(resposta) ? resposta[0] : resposta;
-    playlist = mesmoEvento(atual, args.holyricsEventId)
-      ? atual.media_playlist ?? []
-      : await getEventMediaPlaylist(client, args.holyricsEventId, args.eventDateTime);
+    playlist = await lerPlaylistDoEvento(client, args.holyricsEventId, args.eventDateTime);
   } catch (err) {
     console.error('Falha ao ler a playlist após preparar:', err);
   }
@@ -306,6 +218,9 @@ export async function prepararEvento(
 
   await etapa('versao', 'Verificando a versão do Holyrics', () => garantirVersaoComEventId(client), () => 'Compatível');
 
+  // A preparação anterior deste plano ainda pode estar processando vídeos: para antes de recomeçar.
+  await cancelarVideos(params.planUuid);
+
   // Sempre cria um evento novo (playlist vazia) em vez de limpar a playlist do anterior —
   // o id novo volta no resultado pra página persistir no lugar do antigo.
   const created = await etapa(
@@ -323,9 +238,43 @@ export async function prepararEvento(
   const assetsByIndex = new Map(params.assets.map((asset) => [asset.index, asset]));
   const errosDownload = new Map<number, string>();
 
+  // Vídeo que ainda precisa baixar ou converter fica pra depois, sem segurar a preparação.
+  const videosNaFila = new Map<string, IVideoNaFila>();
+  const videosProntos = new Map<number, string>();
+  const videos = params.manifest
+    .map((item, index) => ({ item, index }))
+    .filter(({ item }) => !item.hidden && item.type === 'video' && item.arquivo);
+
+  if (videos.length > 0) {
+    if (await ffmpegDisponivel(binariosFfmpeg())) {
+      for (const { item, index } of videos) {
+        const asset = assetsByIndex.get(index);
+        // Sem arquivo na nuvem: segue pro download abaixo, que já explica o erro.
+        if (!asset?.metadata) continue;
+        const pronto = await videoPronto(item, asset);
+        if (pronto) {
+          videosProntos.set(index, pronto);
+          continue;
+        }
+        const arquivo = item.arquivo as string;
+        const video = videosNaFila.get(arquivo) ?? { arquivo, asset, fase: 'baixando' as const, itens: [] };
+        video.itens.push({ index, item });
+        videosNaFila.set(arquivo, video);
+      }
+    } else {
+      onProgresso({
+        key: 'conversao',
+        status: 'warning',
+        label: 'Conversão de vídeos',
+        detail: 'Indisponível neste computador — os vídeos vão como estão',
+      });
+    }
+  }
+  const emSegundoPlano = new Set([...videosNaFila.values()].flatMap((video) => video.itens.map((i) => i.index)));
+
   const comArquivo = params.manifest
     .map((item, index) => ({ item, index }))
-    .filter(({ item }) => !item.hidden && item.arquivo);
+    .filter(({ item, index }) => !item.hidden && item.arquivo && !emSegundoPlano.has(index) && !videosProntos.has(index));
 
   if (comArquivo.length > 0) {
     const labelDownload = 'Baixando arquivos de mídia';
@@ -392,6 +341,12 @@ export async function prepararEvento(
       continue;
     }
 
+    if (emSegundoPlano.has(index)) {
+      resolved.push({ type: 'title', name: nomeSeparador('baixando', item.arquivo as string) });
+      results.push({ index, status: 'ok' });
+      continue;
+    }
+
     const mapped = mapManifestItemToAddItem(item);
     if (!mapped) {
       const mensagem = `Este item de ${TYPE_LABEL[item.type] || item.type} está com informações faltando e não pôde ser montado.`;
@@ -400,7 +355,8 @@ export async function prepararEvento(
       continue;
     }
 
-    resolved.push(mapped);
+    const videoConvertido = videosProntos.get(index);
+    resolved.push(videoConvertido ? { ...mapped, name: videoConvertido } : mapped);
     results.push({ index, status: 'ok' });
   }
 
@@ -460,6 +416,29 @@ export async function prepararEvento(
           detail: 'O culto antigo continua na lista do Holyrics — pode ser apagado manualmente.',
         });
       });
+  }
+
+  if (videosNaFila.size > 0) {
+    // O separador não é executável: guarda o id só pra achar ele na hora da troca.
+    for (const video of videosNaFila.values()) {
+      for (const alvo of video.itens) {
+        alvo.holyricsItemId = preparedManifest[alvo.index].holyricsItemId;
+        preparedManifest[alvo.index] = { ...alvo.item };
+      }
+    }
+    iniciarVideos({
+      planUuid: params.planUuid,
+      holyricsEventId,
+      eventDateTime: params.eventDateTime,
+      videos: [...videosNaFila.values()],
+      preparedManifest,
+    });
+    onProgresso({
+      key: 'videos',
+      status: 'done',
+      label: 'Vídeos em segundo plano',
+      detail: `${videosNaFila.size} vídeo(s) entram na playlist conforme ficarem prontos`,
+    });
   }
 
   return { holyricsEventId, items: results, preparedManifest };

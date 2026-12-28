@@ -90,3 +90,6 @@ typings/
 
 # Electron-Forge
 out/
+
+# Binários do FFmpeg (baixados no release)
+vendor/

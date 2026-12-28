@@ -146,6 +146,23 @@ export interface IPreparacaoStatus {
   error?: string;
 }
 
+export interface IVideoPendente {
+  arquivo: string;
+  step: 'na-fila' | 'baixando' | 'convertendo' | 'pronto' | 'falhou';
+  percent?: number;
+  error?: string;
+}
+
+/** Vídeos de uma preparação sendo baixados/convertidos em segundo plano. */
+export interface IProcessamentoVideos {
+  planUuid: string;
+  holyricsEventId: string;
+  status: 'running' | 'done';
+  videos: IVideoPendente[];
+  /** Snapshot atualizado — a página grava de novo conforme os vídeos ficam prontos. */
+  preparedManifest: IPreparedManifestItem[];
+}
+
 /** Item do plano a executar no Holyrics — ids vindos de LiturgyPlan.holyricsEventId e do
  * holyricsItemId em lastPreparedManifest. */
 export interface IExecutarItemParams {

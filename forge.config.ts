@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import type { ForgeConfig } from '@electron-forge/shared-types';
 import { MakerSquirrel } from '@electron-forge/maker-squirrel';
 import { MakerZIP } from '@electron-forge/maker-zip';
@@ -13,7 +14,12 @@ const config: ForgeConfig = {
     asar: true,
     icon: "./assets/icon",
     // Ícones da bandeja, lidos em runtime de process.resourcesPath (ver src/tray.ts).
-    extraResource: ["./assets/icon.ico", "./assets/icon.png"],
+    // vendor/ffmpeg é baixado no release-windows.yml (ver src/holyrics/ffmpeg.ts).
+    extraResource: [
+      "./assets/icon.ico",
+      "./assets/icon.png",
+      ...(existsSync("./vendor/ffmpeg") ? ["./vendor/ffmpeg"] : []),
+    ],
   },
   rebuildConfig: {},
   makers: [

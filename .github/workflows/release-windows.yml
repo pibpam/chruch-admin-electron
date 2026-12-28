@@ -49,7 +49,7 @@ jobs:
           VERSAO=9.1
           curl -fsSL -o ffmpeg.zip "https://github.com/GyanD/codexffmpeg/releases/download/$VERSAO/ffmpeg-$VERSAO-essentials_build.zip"
           echo "b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd *ffmpeg.zip" | sha256sum -c -
-          unzip -q ffmpeg.zip
+          7z x -y ffmpeg.zip > /dev/null
           mkdir -p vendor/ffmpeg
           BUILD="ffmpeg-$VERSAO-essentials_build"
           cp "$BUILD/bin/ffmpeg.exe" "$BUILD/bin/ffprobe.exe" vendor/ffmpeg/

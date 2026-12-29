@@ -157,9 +157,11 @@ export interface IVideoPendente {
 export interface IProcessamentoVideos {
   planUuid: string;
   holyricsEventId: string;
+  /** Preenchido quando o culto é recriado com os vídeos: o id que o plano ainda pode ter gravado. */
+  holyricsEventIdAnterior?: string;
   status: 'running' | 'done';
   videos: IVideoPendente[];
-  /** Snapshot atualizado — a página grava de novo conforme os vídeos ficam prontos. */
+  /** Snapshot atualizado — a página grava de novo quando o culto é recriado. */
   preparedManifest: IPreparedManifestItem[];
 }
 

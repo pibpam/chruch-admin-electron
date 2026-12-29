@@ -4,11 +4,10 @@ import { itemAlerta } from './alerta';
 import { baixarAsset } from './assets';
 import { ffmpegDisponivel } from './converterVideo';
 import { binariosFfmpeg } from './ffmpeg';
-import { IPlaylistEntry, lerPlaylistDoEvento } from './schedule';
 import { cancelarVideos, iniciarVideos, IVideoNaFila, nomeSeparador, videoPronto } from './videosPendentes';
+import { vincularItens } from './vincular';
 import {
   IManifestItem,
-  IPreparedManifestItem,
   IPrepararEventoItemResult,
   IPrepararEventoParams,
   IPrepararEventoResult,
@@ -103,77 +102,6 @@ async function garantirVersaoComEventId(client: HolyricsClient): Promise<void> {
 }
 
 /**
- * Casa cada item enviado com o id que ele ganhou na playlist do Holyrics. Lê a playlist do culto
- * selecionado (o evento recém-preparado) e, se não for ele, procura pelo GetSchedules. Casa por
- * posição, conferindo o tipo de cada item — pra nunca executar o item errado.
- */
-async function vincularItens(
-  client: HolyricsClient,
-  args: {
-    manifest: IManifestItem[];
-    holyricsEventId: string;
-    eventDateTime: string;
-    ordens: number[][];
-    tipoDe: (index: number) => string;
-    onProgresso: (progresso: IPrepararProgresso) => void;
-  },
-): Promise<IPreparedManifestItem[]> {
-  const key = 'vinculo';
-  const label = 'Vinculando os itens para executar pela tela';
-  args.onProgresso({ key, status: 'running', label });
-
-  let playlist: IPlaylistEntry[] = [];
-  try {
-    playlist = await lerPlaylistDoEvento(client, args.holyricsEventId, args.eventDateTime);
-  } catch (err) {
-    console.error('Falha ao ler a playlist após preparar:', err);
-  }
-
-  // Mesma quantidade de itens: escolhe a ordem (direta ou invertida) em que mais tipos batem e
-  // vincula só as posições cujo tipo bate — um item que o Holyrics reporte com outro tipo fica sem
-  // botão, mas não derruba o vínculo dos demais nem arrisca executar o item errado.
-  const acertos = (indices: number[]) =>
-    indices.filter((index, posicao) => playlist[posicao]?.type === args.tipoDe(index)).length;
-  const ordem = args.ordens
-    .filter((indices) => indices.length > 0 && indices.length === playlist.length)
-    .sort((a, b) => acertos(b) - acertos(a))
-    .find((indices) => acertos(indices) * 2 >= indices.length);
-
-  const idPorIndice = new Map<number, string>();
-  ordem?.forEach((index, posicao) => {
-    if (playlist[posicao]?.type === args.tipoDe(index)) idPorIndice.set(index, String(playlist[posicao].id));
-  });
-
-  const semVinculo = ordem ? ordem.length - idPorIndice.size : 0;
-  if (ordem && !semVinculo) {
-    args.onProgresso({ key, status: 'done', label, detail: `${idPorIndice.size} item(ns) vinculado(s)` });
-  } else if (ordem) {
-    console.error('Itens com tipo diferente na playlist do Holyrics:', playlist);
-    args.onProgresso({
-      key,
-      status: 'warning',
-      label,
-      detail: `${idPorIndice.size} item(ns) vinculado(s) · ${semVinculo} sem o botão Executar (tipo diferente no Holyrics)`,
-    });
-  } else {
-    console.error('Playlist do Holyrics não bate com os itens enviados:', playlist);
-    args.onProgresso({
-      key,
-      status: 'warning',
-      label,
-      detail: playlist.length
-        ? 'A playlist do Holyrics não bate com o roteiro enviado — o botão Executar não ficará disponível.'
-        : 'Não foi possível ler a playlist do Holyrics — o botão Executar não ficará disponível.',
-    });
-  }
-
-  return args.manifest.map((item, index) => {
-    const holyricsItemId = idPorIndice.get(index);
-    return holyricsItemId ? { ...item, holyricsItemId } : { ...item };
-  });
-}
-
-/**
  * Ver docs/integracao-holyrics.md seção 7. A cada preparação um Evento novo é criado e a
  * playlist é montada do zero a partir do manifest atual — o holyricsEventId anterior não é
  * reaproveitado (uma tentativa anterior de atualizar a playlist incrementalmente, só
@@ -219,7 +147,8 @@ export async function prepararEvento(
   await etapa('versao', 'Verificando a versão do Holyrics', () => garantirVersaoComEventId(client), () => 'Compatível');
 
   // A preparação anterior deste plano ainda pode estar processando vídeos: para antes de recomeçar.
-  await cancelarVideos(params.planUuid);
+  // Se ela já recriou o culto e a página não registrou, o id atual é outro que não o do plano.
+  const cancelados = await cancelarVideos(params.planUuid);
 
   // Sempre cria um evento novo (playlist vazia) em vez de limpar a playlist do anterior —
   // o id novo volta no resultado pra página persistir no lugar do antigo.
@@ -257,7 +186,7 @@ export async function prepararEvento(
           continue;
         }
         const arquivo = item.arquivo as string;
-        const video = videosNaFila.get(arquivo) ?? { arquivo, asset, fase: 'baixando' as const, itens: [] };
+        const video = videosNaFila.get(arquivo) ?? { arquivo, asset, itens: [] };
         video.itens.push({ index, item });
         videosNaFila.set(arquivo, video);
       }
@@ -342,7 +271,7 @@ export async function prepararEvento(
     }
 
     if (emSegundoPlano.has(index)) {
-      resolved.push({ type: 'title', name: nomeSeparador('baixando', item.arquivo as string) });
+      resolved.push({ type: 'title', name: nomeSeparador(item.arquivo as string) });
       results.push({ index, status: 'ok' });
       continue;
     }
@@ -401,35 +330,45 @@ export async function prepararEvento(
   // Apaga o evento da preparação anterior só depois do novo estar montado e selecionado —
   // assim nunca se apaga o que está selecionado. Best-effort: se falhar, o novo já está pronto
   // e o antigo só fica sobrando no Holyrics.
-  if (params.holyricsEventId && params.holyricsEventId !== holyricsEventId) {
+  const anteriores = new Set(params.holyricsEventId ? [params.holyricsEventId] : []);
+  for (const cancelado of cancelados) {
+    if (cancelado.holyricsEventIdAnterior) anteriores.delete(cancelado.holyricsEventIdAnterior);
+    anteriores.add(cancelado.holyricsEventId);
+  }
+  anteriores.delete(holyricsEventId);
+
+  if (anteriores.size > 0) {
     const label = 'Removendo a preparação anterior';
     onProgresso({ key: 'limpeza', status: 'running', label });
-    await client
-      .request('DeleteEvent', { id: params.holyricsEventId })
-      .then(() => onProgresso({ key: 'limpeza', status: 'done', label }))
-      .catch((err) => {
+    let falhou = false;
+    for (const id of anteriores) {
+      await client.request('DeleteEvent', { id }).catch((err) => {
         console.error('Falha ao apagar o evento anterior no Holyrics:', err);
-        onProgresso({
-          key: 'limpeza',
-          status: 'warning',
-          label,
-          detail: 'O culto antigo continua na lista do Holyrics — pode ser apagado manualmente.',
-        });
+        falhou = true;
       });
+    }
+    onProgresso(
+      falhou
+        ? {
+            key: 'limpeza',
+            status: 'warning',
+            label,
+            detail: 'O culto antigo continua na lista do Holyrics — pode ser apagado manualmente.',
+          }
+        : { key: 'limpeza', status: 'done', label },
+    );
   }
 
   if (videosNaFila.size > 0) {
-    // O separador não é executável: guarda o id só pra achar ele na hora da troca.
-    for (const video of videosNaFila.values()) {
-      for (const alvo of video.itens) {
-        alvo.holyricsItemId = preparedManifest[alvo.index].holyricsItemId;
-        preparedManifest[alvo.index] = { ...alvo.item };
-      }
-    }
+    // O separador não é executável: o item só ganha id quando o culto for recriado com o vídeo.
+    for (const index of emSegundoPlano) preparedManifest[index] = { ...params.manifest[index] };
     iniciarVideos({
       planUuid: params.planUuid,
       holyricsEventId,
+      eventName: params.eventName,
       eventDateTime: params.eventDateTime,
+      manifest: params.manifest,
+      itens: resolved,
       videos: [...videosNaFila.values()],
       preparedManifest,
     });
@@ -437,7 +376,7 @@ export async function prepararEvento(
       key: 'videos',
       status: 'done',
       label: 'Vídeos em segundo plano',
-      detail: `${videosNaFila.size} vídeo(s) entram na playlist conforme ficarem prontos`,
+      detail: `${videosNaFila.size} vídeo(s) — o culto é recriado quando todos ficarem prontos`,
     });
   }
 

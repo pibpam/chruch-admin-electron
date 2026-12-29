@@ -31,11 +31,10 @@ Nenhuma outra ação deve ser chamada sem antes entrar nesta lista.
 | `GetCurrentSchedule` | 2.19.0 (`metadata.event` 2.25.0) | — | preparar, vídeos, executar item | Leitura |
 | `CreateSong` | — | Plan + permissão avançada | criar músicas pendentes | Cria música |
 | `EditSong` | 2.25.0 | Plan + permissão avançada | editar música | **Recria os slides** e troca título/artista |
-| `CreateEvent` | — | Plan + permissão avançada | preparar | Cria evento |
-| `AddToPlaylist` | 2.20.0 (`event_id` 2.26.0) | Plan (com `event_id`) | preparar | Adiciona itens à playlist do evento |
-| `SetCurrentSchedule` | 2.26.0 | Plan | preparar | **Troca o culto selecionado na interface** |
-| `DeleteEvent` | — | Plan + permissão avançada | preparar | **Apaga evento** |
-| `SetMediaPlaylistItem` | 2.22.0 (`event_id` 2.26.0) | Plan (com `event_id`) | vídeos em segundo plano | **Troca um item** da playlist do evento |
+| `CreateEvent` | — | Plan + permissão avançada | preparar e vídeos | Cria evento |
+| `AddToPlaylist` | 2.20.0 (`event_id` 2.26.0) | Plan (com `event_id`) | preparar e vídeos | Adiciona itens à playlist do evento |
+| `SetCurrentSchedule` | 2.26.0 | Plan | preparar e vídeos | **Troca o culto selecionado na interface** |
+| `DeleteEvent` | — | Plan + permissão avançada | preparar e vídeos | **Apaga evento** |
 | `MediaPlaylistAction` | 2.19.0 | — | executar item | **Exibe o item da playlist no telão** |
 
 ## Por fluxo
@@ -82,7 +81,7 @@ a playlist está sendo montada. Só no final o evento novo passa a ser o selecio
    em ordem inversa à do manifest (correção empírica, ver o comentário no código). Itens de
    vídeo e áudio vão sempre com `settings.repeat` (o "Repetir em loop" do plano, `false` se não
    marcado). Vídeo que ainda precisa baixar ou converter entra como separador
-   (`type: title`, `⏳ Baixando: <arquivo>`) e é trocado depois (ver "Vídeos em segundo plano").
+   (`type: title`, `⏳ Preparando: <arquivo>`) e o culto é recriado depois (ver "Vídeos em segundo plano").
    Vídeo convertido que não era `.mp4` vai com o nome `<arquivo>.mp4`.
 4. `SetCurrentSchedule` (`event_id`): deixa o evento novo selecionado na interface.
 5. `GetCurrentSchedule` (`{}`): relê a playlist do culto selecionado (o evento novo, conferido
@@ -90,25 +89,32 @@ a playlist está sendo montada. Só no final o evento novo passa a ser o selecio
    id que o "Executar item" usa. Se o selecionado não for o evento novo, procura com `GetSchedules`
    (`month`, `year`) pelo `metadata.event.id`. Os itens são casados por posição, conferindo o tipo;
    item com tipo diferente fica sem vínculo. Se falhar, a preparação não falha, só avisa no log.
-6. `DeleteEvent` (`id`): apaga o evento da preparação anterior (`params.holyricsEventId`). Se
+6. `DeleteEvent` (`id`): apaga o evento da preparação anterior (`params.holyricsEventId`, ou o
+   recriado pelos vídeos que a página ainda não registrou). Se
    falhar, a preparação não falha, e o evento antigo fica sobrando no Holyrics.
 
 Regra: **não** chamar `SetCurrentSchedule` antes do passo 4, nem `GetMediaPlaylist` na preparação.
 `GetMediaPlaylist` não aceita `event_id` e lê a playlist do culto selecionado.
 
 ### Vídeos em segundo plano — `iniciarVideos` ([src/holyrics/videosPendentes.ts](src/holyrics/videosPendentes.ts))
-Começa no fim do Preparar. Um vídeo por vez: baixa, converte (FFmpeg) e troca o separador. Cada troca é:
-1. `GetCurrentSchedule` (`{}`), ou `GetSchedules` se o evento não for o selecionado: acha a posição do
-   separador, pelo id ou pelo nome.
-2. `SetMediaPlaylistItem` (`index`, `item`, `event_id`): troca o separador por
-   `⏳ Convertendo: <arquivo>`, depois pelo vídeo (`settings.repeat` como no plano). Se o vídeo falhar,
-   por um alerta `plain_text`.
-3. Relê a playlist (passo 1) pra guardar o id novo, que o "Executar item" usa.
+Começa no fim do Preparar. Um vídeo por vez: baixa e converte (FFmpeg), sem tocar no Holyrics.
+Quando todos terminam, o culto é **recriado** (trocar item por item não atualizava a mídia):
+1. `CreateEvent` (`name`): evento novo, com o mesmo nome.
+2. `AddToPlaylist` (`items`, `event_id`): a playlist completa, com os vídeos no lugar dos
+   separadores (ou um alerta `plain_text` no lugar do vídeo que falhou), na mesma ordem de envio
+   do Preparar.
+3. `GetCurrentSchedule` (`{}`): se o culto selecionado for o antigo, `SetCurrentSchedule`
+   (`event_id`) seleciona o novo. Se o operador escolheu outro culto, a seleção não muda.
+4. `GetCurrentSchedule` / `GetSchedules`: relê a playlist e guarda os ids novos dos itens.
+5. `DeleteEvent` (`id`): apaga o evento antigo. O id novo vai pra página gravar no plano.
+
+Se os passos 2 ou 3 falharem, o evento novo é apagado e o antigo fica como estava. Alterações
+feitas à mão no evento antigo, direto no Holyrics, se perdem na recriação.
 
 Um Preparar novo do mesmo plano cancela o processamento anterior. Sem FFmpeg no computador, os vídeos
 vão direto pra playlist como estão.
 
-Regra: **não** chamar `SetCurrentSchedule` aqui.
+Regra: `SetCurrentSchedule` aqui **só** quando o culto selecionado é o que está sendo substituído.
 
 ### Executar item — `executarItem` ([src/holyrics/executeItem.ts](src/holyrics/executeItem.ts))
 IPC `holyrics:executar-item`. O operador executa um item do plano (`holyricsEventId` do plano e

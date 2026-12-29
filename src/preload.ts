@@ -67,6 +67,15 @@ contextBridge.exposeInMainWorld('holyricsBridge', {
 
   statusConexao: (): Promise<IHealthcheckResult> => ipcRenderer.invoke('holyrics:healthcheck'),
 
+  /** Opção do menu Arquivo: a página oferece preparar quando há um plano disponível? */
+  avisoDePlanoAtivo: (): Promise<boolean> => ipcRenderer.invoke('app:aviso-de-plano'),
+
+  onAvisoDePlano: (callback: (ativo: boolean) => void): (() => void) => {
+    const listener = (_event: IpcRendererEvent, ativo: boolean) => callback(ativo);
+    ipcRenderer.on('app:aviso-de-plano:mudou', listener);
+    return () => ipcRenderer.removeListener('app:aviso-de-plano:mudou', listener);
+  },
+
   getVersaoApp: (): Promise<string> => ipcRenderer.invoke('app:versao'),
 
   getNomeComputador: (): Promise<string> => ipcRenderer.invoke('app:nome-computador'),

@@ -17,6 +17,7 @@ import { criarMusicasPendentes, editarMusica } from './holyrics/pendingSongs';
 import { executarItem } from './holyrics/executeItem';
 import { cancelarVideos, haVideosProcessando, statusVideos } from './holyrics/videosPendentes';
 import { criarBandeja, mostrar } from './tray';
+import { lerPreferencias, salvarPreferencias } from './preferencias';
 import { abrirJanelaDeLogs, abrirPastaDeLogs, iniciarLogs, registrarPagina } from './logs';
 import {
   ICatalogUrls,
@@ -236,6 +237,8 @@ atender('holyrics:preparar:descartar', (_event, planUuid: string) => descartarPr
 
 atender('holyrics:videos:status', () => statusVideos());
 
+atender('app:aviso-de-plano', () => lerPreferencias().avisoDePlano);
+
 atender('holyrics:criar-pendentes', async (_event, pendentes: IPendingSong[]) => {
   return criarMusicasPendentes(pendentes);
 });
@@ -259,6 +262,16 @@ const criarMenu = () => {
       {
         label: 'Arquivo',
         submenu: [
+          {
+            label: 'Avisar quando houver plano para preparar',
+            type: 'checkbox',
+            checked: lerPreferencias().avisoDePlano,
+            click: ({ checked }) => {
+              salvarPreferencias({ avisoDePlano: checked });
+              mainWindow?.webContents.send('app:aviso-de-plano:mudou', checked);
+            },
+          },
+          { type: 'separator' },
           { label: 'Fechar janela', accelerator: 'CmdOrCtrl+W', click: () => mainWindow?.hide() },
           { type: 'separator' },
           { label: 'Encerrar', accelerator: 'CmdOrCtrl+Q', click: encerrar },

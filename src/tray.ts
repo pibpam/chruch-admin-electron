@@ -12,13 +12,14 @@ const caminhoIcone = () => {
     : path.join(app.getAppPath(), 'assets', arquivo);
 };
 
-export const criarBandeja = (mostrarJanela: () => void, encerrar: () => void) => {
+export const criarBandeja = (mostrarJanela: () => void, verLogs: () => void, encerrar: () => void) => {
   const icone = nativeImage.createFromPath(caminhoIcone()).resize({ width: 16, height: 16 });
   tray = new Tray(icone);
   tray.setToolTip('ChurchAdmin');
   tray.setContextMenu(
     Menu.buildFromTemplate([
       { label: 'Abrir ChurchAdmin', click: mostrarJanela },
+      { label: 'Ver logs', click: verLogs },
       { type: 'separator' },
       { label: 'Encerrar', click: encerrar },
     ]),

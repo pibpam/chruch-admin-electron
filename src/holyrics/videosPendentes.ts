@@ -18,8 +18,8 @@ import { vincularItens } from './vincular';
 /**
  * Vídeos que ainda precisam baixar ou converter entram na playlist como um separador
  * ("⏳ Preparando: x.mp4") e são processados aqui, um por vez, depois que o Preparar termina.
- * Quando todos terminam, o culto é recriado com os vídeos no lugar dos separadores — trocar item
- * por item na playlist existente não atualizava a mídia no Holyrics.
+ * A cada um que termina, o culto é recriado com o vídeo no lugar do separador e o anterior é
+ * apagado — trocar o item na playlist existente não atualizava a mídia no Holyrics.
  */
 
 export const nomeSeparador = (arquivo: string) => `⏳ Preparando: ${arquivo}`;
@@ -51,6 +51,15 @@ interface IJob {
 const jobs = new Map<string, IJob>();
 /** Um vídeo por vez, mesmo entre planos diferentes. */
 let fila: Promise<void> = Promise.resolve();
+/**
+ * Culto que o app deixou selecionado por último. Não pergunta ao Holyrics qual está na tela: essa
+ * conferência deixou o culto recriado sem seleção em uso real.
+ */
+let ultimoPreparado = '';
+
+export const registrarPreparado = (holyricsEventId: string) => {
+  ultimoPreparado = holyricsEventId;
+};
 
 const copiar = (dados: IProcessamentoVideos): IProcessamentoVideos => ({
   ...dados,
@@ -93,14 +102,20 @@ interface ICulto {
   itens: TItens;
 }
 
+/**
+ * Baixa e converte um vídeo e põe o resultado em `culto.itens`. Devolve como a linha dele deve
+ * ficar depois que o culto for recriado (nada, se o processamento foi cancelado).
+ */
 async function processarVideo(
   job: IJob,
   culto: ICulto,
   video: IVideoNaFila,
   linha: IVideoPendente,
-): Promise<void> {
+): Promise<Partial<IVideoPendente> | undefined> {
   const { signal } = job.controller;
   const atualizar = (mudanca: Partial<IVideoPendente>) => {
+    // Só as mudanças de passo — a porcentagem encheria o log.
+    if (mudanca.step) console.log(`Vídeo "${video.arquivo}": ${mudanca.step}`);
     Object.assign(linha, mudanca);
     publicar(job);
   };
@@ -133,7 +148,7 @@ async function processarVideo(
     for (const alvo of video.itens) {
       culto.itens[alvo.index] = { type: 'video', name: nome, settings: { repeat: !!alvo.item.settings?.repeat } };
     }
-    atualizar({ step: 'pronto', percent: undefined });
+    return { step: 'pronto', percent: undefined };
   } catch (err) {
     if (signal.aborted) return;
     console.error(`Falha ao processar o vídeo "${video.arquivo}":`, err);
@@ -143,23 +158,16 @@ async function processarVideo(
         `O vídeo "${video.arquivo}" não pôde ser preparado. Prepare o plano novamente.`,
       );
     }
-    atualizar({ step: 'falhou', percent: undefined, error: motivo });
+    return { step: 'falhou', percent: undefined, error: motivo };
   }
 }
 
-/** Id do culto selecionado na interface do Holyrics. */
-async function eventoSelecionado(client: HolyricsClient): Promise<string> {
-  type TSchedule = { metadata?: { event?: { id?: string | number } | null } };
-  const resposta = await client.request<TSchedule | TSchedule[]>('GetCurrentSchedule', {});
-  const atual = Array.isArray(resposta) ? resposta[0] : resposta;
-  return String(atual?.metadata?.event?.id ?? '');
-}
-
 /**
- * Monta um culto novo com a playlist completa e apaga o que tinha os separadores. O novo só é
- * selecionado se o antigo estava selecionado — se o operador escolheu outro culto, não mexe.
+ * Monta um culto novo com a playlist completa, seleciona ele na tela e apaga o anterior. Só não
+ * seleciona se outro plano foi preparado depois — a tela fica no mais recente. `pendentes` são as
+ * posições que continuam com o separador.
  */
-async function recriarCulto(client: HolyricsClient, job: IJob, culto: ICulto): Promise<void> {
+async function recriarCulto(client: HolyricsClient, job: IJob, culto: ICulto, pendentes: number[]): Promise<void> {
   const { signal } = job.controller;
   const anterior = job.dados.holyricsEventId;
   const apagar = (id: string) =>
@@ -171,12 +179,13 @@ async function recriarCulto(client: HolyricsClient, job: IJob, culto: ICulto): P
   const indices = culto.itens.map((_, index) => index).filter((index) => culto.itens[index] !== null);
   // Invertido no envio — ver o comentário de prepararEvento.
   const ordemDeEnvio = [...indices].reverse();
-  let estavaSelecionado = false;
   try {
     await client.request('AddToPlaylist', { items: ordemDeEnvio.map((index) => culto.itens[index]), event_id: novo });
     signal.throwIfAborted();
-    estavaSelecionado = (await eventoSelecionado(client)) === String(anterior);
-    if (estavaSelecionado) await client.request('SetCurrentSchedule', { event_id: novo });
+    if (ultimoPreparado === anterior) {
+      await client.request('SetCurrentSchedule', { event_id: novo });
+      ultimoPreparado = novo;
+    }
   } catch (err) {
     await apagar(novo);
     throw err;
@@ -192,8 +201,11 @@ async function recriarCulto(client: HolyricsClient, job: IJob, culto: ICulto): P
   });
 
   // Grava no mesmo array do resultado do Preparar, que a página pode ainda estar registrando.
+  // O separador não é executável: o item só ganha id quando o vídeo entrar no lugar dele.
+  for (const index of pendentes) preparedManifest[index] = { ...culto.manifest[index] };
   job.dados.preparedManifest.splice(0, job.dados.preparedManifest.length, ...preparedManifest);
   job.dados.holyricsEventIdAnterior = anterior;
+  job.dados.holyricsEventIdsAnteriores = [...(job.dados.holyricsEventIdsAnteriores ?? []), anterior];
   job.dados.holyricsEventId = novo;
   await apagar(anterior);
 }
@@ -203,7 +215,7 @@ export function iniciarVideos(
     planUuid: string;
     holyricsEventId: string;
     videos: IVideoNaFila[];
-    /** O mesmo array devolvido pelo Preparar — é atualizado quando o culto é recriado. */
+    /** O mesmo array devolvido pelo Preparar — é atualizado a cada vez que o culto é recriado. */
     preparedManifest: IPreparedManifestItem[];
   },
 ): void {
@@ -224,17 +236,30 @@ export function iniciarVideos(
   fila = fila.then(async () => {
     if (job.controller.signal.aborted) return;
     job.execucao = (async () => {
+      /** Desfechos que ainda não estão na playlist. */
+      let aAplicar: { linha: IVideoPendente; desfecho: Partial<IVideoPendente> }[] = [];
       for (let posicao = 0; posicao < args.videos.length; posicao++) {
         if (job.controller.signal.aborted) return;
-        await processarVideo(job, args, args.videos[posicao], job.dados.videos[posicao]);
-      }
-      try {
-        await recriarCulto(client, job, args);
-      } catch (err) {
-        if (job.controller.signal.aborted) return;
-        console.error('Falha ao recriar o culto com os vídeos:', err);
-        const motivo = 'Não foi possível atualizar o culto no Holyrics. Prepare o plano novamente.';
-        for (const linha of job.dados.videos) Object.assign(linha, { step: 'falhou', error: motivo });
+        const linha = job.dados.videos[posicao];
+        const desfecho = await processarVideo(job, args, args.videos[posicao], linha);
+        if (!desfecho) return;
+        aAplicar.push({ linha, desfecho });
+        const pendentes = args.videos.slice(posicao + 1).flatMap((video) => video.itens.map((alvo) => alvo.index));
+        try {
+          await recriarCulto(client, job, args, pendentes);
+          for (const { linha, desfecho } of aAplicar) Object.assign(linha, desfecho);
+          console.log(`Culto recriado (${job.dados.holyricsEventId}): ${JSON.stringify(job.dados.videos)}`);
+          aAplicar = [];
+        } catch (err) {
+          if (job.controller.signal.aborted) return;
+          // A próxima recriação leva este vídeo junto; se era o último, fica como falha.
+          console.error('Falha ao recriar o culto com o vídeo:', err);
+          if (posicao === args.videos.length - 1) {
+            const error = 'Não foi possível atualizar o culto no Holyrics. Prepare o plano novamente.';
+            for (const { linha } of aAplicar) Object.assign(linha, { step: 'falhou', percent: undefined, error });
+          }
+        }
+        publicar(job);
       }
       job.dados.status = 'done';
       publicar(job);

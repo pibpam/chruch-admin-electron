@@ -1,4 +1,4 @@
-import { app, autoUpdater, BrowserWindow, dialog, ipcMain, Menu, MessageBoxOptions, session } from 'electron';
+import { app, autoUpdater, BrowserWindow, dialog, ipcMain, IpcMainInvokeEvent, Menu, MessageBoxOptions, session } from 'electron';
 import os from 'node:os';
 import path from 'node:path';
 import started from 'electron-squirrel-startup';
@@ -17,6 +17,7 @@ import { criarMusicasPendentes, editarMusica } from './holyrics/pendingSongs';
 import { executarItem } from './holyrics/executeItem';
 import { cancelarVideos, haVideosProcessando, statusVideos } from './holyrics/videosPendentes';
 import { criarBandeja, mostrar } from './tray';
+import { abrirJanelaDeLogs, abrirPastaDeLogs, iniciarLogs, registrarPagina } from './logs';
 import {
   ICatalogUrls,
   IConfigurarIntegracaoParams,
@@ -56,6 +57,9 @@ const instanciaUnica = app.requestSingleInstanceLock();
 if (!instanciaUnica) {
   app.quit();
 }
+
+// A segunda instância só repassa o pedido e sai — não escreve no log da que está rodando.
+if (instanciaUnica) iniciarLogs();
 
 let mainWindow: BrowserWindow | null = null;
 
@@ -182,6 +186,7 @@ const createWindow = (oculta: boolean) => {
     mainWindow = null;
   });
 
+  registrarPagina(mainWindow);
   mainWindow.loadURL(ADMIN_WEB_URL);
 
   if (!app.isPackaged) {
@@ -189,9 +194,28 @@ const createWindow = (oculta: boolean) => {
   }
 };
 
+/** ipcMain.handle com a chamada, o resultado e o tempo registrados no log. */
+function atender<A extends unknown[]>(
+  canal: string,
+  fn: (event: IpcMainInvokeEvent, ...args: A) => unknown,
+): void {
+  ipcMain.handle(canal, async (event, ...args) => {
+    const inicio = Date.now();
+    console.log(`→ ${canal} ${JSON.stringify(args)}`);
+    try {
+      const resultado = await fn(event, ...(args as A));
+      console.log(`← ${canal} (${Date.now() - inicio} ms) ${JSON.stringify(resultado)}`);
+      return resultado;
+    } catch (err) {
+      console.error(`← ${canal} falhou (${Date.now() - inicio} ms):`, err);
+      throw err;
+    }
+  });
+}
+
 // Regra central: o Electron nunca chama o backend, só o Holyrics local e o S3
 // com URLs que a própria página já buscou e repassa aqui (ver seção 2 do doc).
-ipcMain.handle('holyrics:configurar', async (_event, dados: IConfigurarIntegracaoParams) => {
+atender('holyrics:configurar', async (_event, dados: IConfigurarIntegracaoParams) => {
   state.connection = { token: dados.token, ip: dados.ip, port: dados.port };
   state.alertTemaId = dados.alertTemaId;
   state.mediaBasePath = dados.mediaBasePath;
@@ -199,35 +223,35 @@ ipcMain.handle('holyrics:configurar', async (_event, dados: IConfigurarIntegraca
   return { status: 'ok' };
 });
 
-ipcMain.handle('holyrics:sincronizar-catalogo', async (_event, urls: ICatalogUrls) => {
+atender('holyrics:sincronizar-catalogo', async (_event, urls: ICatalogUrls) => {
   return sincronizarCatalogo(urls);
 });
 
-ipcMain.handle('holyrics:preparar', async (_event, params: IPrepararEventoParams) => iniciarPreparacao(params));
+atender('holyrics:preparar', async (_event, params: IPrepararEventoParams) => iniciarPreparacao(params));
 
 // Reconexão depois de um reload da página no meio da preparação (ver preparacaoAtual.ts).
-ipcMain.handle('holyrics:preparar:status', () => statusPreparacao());
-ipcMain.handle('holyrics:preparar:aguardar', () => aguardarPreparacao());
-ipcMain.handle('holyrics:preparar:descartar', (_event, planUuid: string) => descartarPreparacao(planUuid));
+atender('holyrics:preparar:status', () => statusPreparacao());
+atender('holyrics:preparar:aguardar', () => aguardarPreparacao());
+atender('holyrics:preparar:descartar', (_event, planUuid: string) => descartarPreparacao(planUuid));
 
-ipcMain.handle('holyrics:videos:status', () => statusVideos());
+atender('holyrics:videos:status', () => statusVideos());
 
-ipcMain.handle('holyrics:criar-pendentes', async (_event, pendentes: IPendingSong[]) => {
+atender('holyrics:criar-pendentes', async (_event, pendentes: IPendingSong[]) => {
   return criarMusicasPendentes(pendentes);
 });
 
-ipcMain.handle('holyrics:editar-musica', async (_event, edicao: IEditarMusicaParams) => editarMusica(edicao));
+atender('holyrics:editar-musica', async (_event, edicao: IEditarMusicaParams) => editarMusica(edicao));
 
-ipcMain.handle('holyrics:executar-item', (_event, params: IExecutarItemParams) => executarItem(params));
+atender('holyrics:executar-item', (_event, params: IExecutarItemParams) => executarItem(params));
 
-ipcMain.handle('holyrics:healthcheck', async () => statusConexao());
+atender('holyrics:healthcheck', async () => statusConexao());
 
 // Versão do próprio app (package.json, via Electron), não do Holyrics — pra página web
 // conseguir mostrar qual build está rodando no computador da igreja (ver auto-update).
-ipcMain.handle('app:versao', () => app.getVersion());
+atender('app:versao', () => app.getVersion());
 
 // Nome do computador — identifica este app na lista da preparação remota do admin web.
-ipcMain.handle('app:nome-computador', () => os.hostname());
+atender('app:nome-computador', () => os.hostname());
 
 const criarMenu = () => {
   Menu.setApplicationMenu(
@@ -242,6 +266,13 @@ const criarMenu = () => {
       },
       { role: 'editMenu', label: 'Editar' },
       { role: 'viewMenu', label: 'Exibir' },
+      {
+        label: 'Logs',
+        submenu: [
+          { label: 'Ver logs', accelerator: 'CmdOrCtrl+L', click: abrirJanelaDeLogs },
+          { label: 'Abrir pasta dos logs', click: abrirPastaDeLogs },
+        ],
+      },
     ]),
   );
 };
@@ -285,7 +316,7 @@ app.on('ready', async () => {
 
   criarMenu();
   criarTarefasDaBarra();
-  criarBandeja(() => mostrar(mainWindow), encerrar);
+  criarBandeja(() => mostrar(mainWindow), abrirJanelaDeLogs, encerrar);
 
   await ignorarCacheDaPagina();
   createWindow(process.argv.includes(ARG_OCULTO));

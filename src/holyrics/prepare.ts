@@ -4,7 +4,7 @@ import { itemAlerta } from './alerta';
 import { baixarAsset } from './assets';
 import { ffmpegDisponivel } from './converterVideo';
 import { binariosFfmpeg } from './ffmpeg';
-import { cancelarVideos, iniciarVideos, IVideoNaFila, nomeSeparador, videoPronto } from './videosPendentes';
+import { cancelarVideos, iniciarVideos, IVideoNaFila, nomeSeparador, registrarPreparado, videoPronto } from './videosPendentes';
 import { vincularItens } from './vincular';
 import {
   IManifestItem,
@@ -312,6 +312,7 @@ export async function prepararEvento(
   await etapa('selecionar', 'Selecionando o culto na tela do Holyrics', () =>
     client.request('SetCurrentSchedule', { event_id: holyricsEventId }),
   );
+  registrarPreparado(holyricsEventId);
 
   // Snapshot pra lastPreparedManifest: o id que o Holyrics deu a cada item da playlist é o que o
   // botão "Executar" da página usa (MediaPlaylistAction). Lido depois de selecionar, pelo culto
@@ -332,7 +333,7 @@ export async function prepararEvento(
   // e o antigo só fica sobrando no Holyrics.
   const anteriores = new Set(params.holyricsEventId ? [params.holyricsEventId] : []);
   for (const cancelado of cancelados) {
-    if (cancelado.holyricsEventIdAnterior) anteriores.delete(cancelado.holyricsEventIdAnterior);
+    for (const id of cancelado.holyricsEventIdsAnteriores ?? []) anteriores.delete(id);
     anteriores.add(cancelado.holyricsEventId);
   }
   anteriores.delete(holyricsEventId);
@@ -376,7 +377,7 @@ export async function prepararEvento(
       key: 'videos',
       status: 'done',
       label: 'Vídeos em segundo plano',
-      detail: `${videosNaFila.size} vídeo(s) — o culto é recriado quando todos ficarem prontos`,
+      detail: `${videosNaFila.size} vídeo(s) — o culto é recriado a cada um que ficar pronto`,
     });
   }
 

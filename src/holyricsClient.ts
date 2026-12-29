@@ -14,6 +14,9 @@ export class HolyricsClient {
     const { ip, port, token } = this.connection;
     const url = `http://${ip}:${port}/api/${action}?token=${encodeURIComponent(token)}`;
 
+    console.log(`Holyrics → ${action} ${JSON.stringify(params)}`);
+    const inicio = Date.now();
+
     let response: Response;
     try {
       response = await fetch(url, {
@@ -30,7 +33,7 @@ export class HolyricsClient {
 
     const body = await response.json().catch((): null => null);
 
-    console.log(body)
+    console.log(`Holyrics ← ${action} (${response.status}, ${Date.now() - inicio} ms) ${JSON.stringify(body)}`);
 
     if (!body || body.status !== 'ok') {
       if (!body) console.error(`Resposta inválida do Holyrics em ${action}`);

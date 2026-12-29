@@ -10,6 +10,7 @@ import { IPreparacaoStatus, IPrepararEventoParams, IPrepararEventoResult, IPrepa
 let atual: (IPreparacaoStatus & { promise: Promise<IPrepararEventoResult> }) | null = null;
 
 const enviarProgresso = (progresso: IPrepararProgresso) => {
+  console.log(`Preparação: ${progresso.label} [${progresso.status}] ${progresso.detail ?? ''}`);
   // Manda pra todas as janelas, e não só pro event.sender de quem pediu: assim a página
   // recarregada no meio continua recebendo os passos.
   for (const janela of BrowserWindow.getAllWindows()) {

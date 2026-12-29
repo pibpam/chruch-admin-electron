@@ -97,24 +97,25 @@ Regra: **não** chamar `SetCurrentSchedule` antes do passo 4, nem `GetMediaPlayl
 `GetMediaPlaylist` não aceita `event_id` e lê a playlist do culto selecionado.
 
 ### Vídeos em segundo plano — `iniciarVideos` ([src/holyrics/videosPendentes.ts](src/holyrics/videosPendentes.ts))
-Começa no fim do Preparar. Um vídeo por vez: baixa e converte (FFmpeg), sem tocar no Holyrics.
-Quando todos terminam, o culto é **recriado** (trocar item por item não atualizava a mídia):
+Começa no fim do Preparar. Um vídeo por vez: baixa e converte (FFmpeg). A cada vídeo que termina,
+o culto é **recriado** (trocar o item não atualizava a mídia):
 1. `CreateEvent` (`name`): evento novo, com o mesmo nome.
 2. `AddToPlaylist` (`items`, `event_id`): a playlist completa, com os vídeos no lugar dos
-   separadores (ou um alerta `plain_text` no lugar do vídeo que falhou), na mesma ordem de envio
-   do Preparar.
-3. `GetCurrentSchedule` (`{}`): se o culto selecionado for o antigo, `SetCurrentSchedule`
-   (`event_id`) seleciona o novo. Se o operador escolheu outro culto, a seleção não muda.
+   separadores dos que já terminaram (ou um alerta `plain_text` no lugar do que falhou), na mesma
+   ordem de envio do Preparar. Os que faltam continuam como separador.
+3. `SetCurrentSchedule` (`event_id`): seleciona o evento novo, mesmo que o operador tenha
+   escolhido outro culto no Holyrics. Só não seleciona se o app preparou outro plano depois.
 4. `GetCurrentSchedule` / `GetSchedules`: relê a playlist e guarda os ids novos dos itens.
-5. `DeleteEvent` (`id`): apaga o evento antigo. O id novo vai pra página gravar no plano.
+5. `DeleteEvent` (`id`): apaga o evento anterior. O id novo vai pra página gravar no plano.
 
-Se os passos 2 ou 3 falharem, o evento novo é apagado e o antigo fica como estava. Alterações
+Se os passos 2 ou 3 falharem, o evento novo é apagado e o anterior fica como estava; a recriação do
+próximo vídeo leva o que faltou. Alterações
 feitas à mão no evento antigo, direto no Holyrics, se perdem na recriação.
 
 Um Preparar novo do mesmo plano cancela o processamento anterior. Sem FFmpeg no computador, os vídeos
 vão direto pra playlist como estão.
 
-Regra: `SetCurrentSchedule` aqui **só** quando o culto selecionado é o que está sendo substituído.
+Regra: não condicionar a seleção ao `GetCurrentSchedule` — em uso real o culto recriado ficou sem seleção.
 
 ### Executar item — `executarItem` ([src/holyrics/executeItem.ts](src/holyrics/executeItem.ts))
 IPC `holyrics:executar-item`. O operador executa um item do plano (`holyricsEventId` do plano e
